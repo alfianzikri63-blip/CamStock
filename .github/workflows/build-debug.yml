@@ -1,0 +1,103 @@
+name: SCAM100 Debug Build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'SCAM100.zip'
+      - 'SCAM100/**'
+      - 'app/**'
+      - 'core/**'
+      - 'features/**'
+      - 'gradle/**'
+      - 'gradlew*'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build-debug.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scam100-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate Android source
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f gradlew && -f settings.gradle.kts ]]; then
+            project="$PWD"
+          elif [[ -f SCAM100/gradlew && -f SCAM100/settings.gradle.kts ]]; then
+            project="$PWD/SCAM100"
+          elif [[ -f SCAM100.zip ]]; then
+            destination="$RUNNER_TEMP/scam100-source"
+            mkdir -p "$destination"
+            unzip -q SCAM100.zip -d "$destination"
+            if [[ -f "$destination/SCAM100/gradlew" ]]; then
+              project="$destination/SCAM100"
+            else
+              project="$destination"
+            fi
+          else
+            echo "::error::SCAM100.zip or extracted source is required"
+            exit 1
+          fi
+          test -f "$project/settings.gradle.kts"
+          test -f "$project/gradle/wrapper/gradle-wrapper.jar"
+          chmod +x "$project/gradlew"
+          printf 'path=%s\n' "$project" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Assemble and sign APK
+        working-directory: ${{ steps.project.outputs.path }}
+        shell: bash
+        env:
+          SCAM_DEBUG_KEYSTORE_BASE64: ${{ secrets.SCAM_DEBUG_KEYSTORE_BASE64 }}
+          SCAM_DEBUG_STORE_PASSWORD: ${{ secrets.SCAM_DEBUG_STORE_PASSWORD }}
+          SCAM_DEBUG_KEY_ALIAS: ${{ secrets.SCAM_DEBUG_KEY_ALIAS }}
+          SCAM_DEBUG_KEY_PASSWORD: ${{ secrets.SCAM_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$SCAM_DEBUG_KEYSTORE_BASE64$SCAM_DEBUG_STORE_PASSWORD$SCAM_DEBUG_KEY_ALIAS$SCAM_DEBUG_KEY_PASSWORD" ]]; then
+            : "${SCAM_DEBUG_KEYSTORE_BASE64:?Missing SCAM_DEBUG_KEYSTORE_BASE64}"
+            : "${SCAM_DEBUG_STORE_PASSWORD:?Missing SCAM_DEBUG_STORE_PASSWORD}"
+            : "${SCAM_DEBUG_KEY_ALIAS:?Missing SCAM_DEBUG_KEY_ALIAS}"
+            : "${SCAM_DEBUG_KEY_PASSWORD:?Missing SCAM_DEBUG_KEY_PASSWORD}"
+            umask 077
+            SCAM_DEBUG_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/scam-debug-signing.XXXXXX")"
+            export SCAM_DEBUG_KEYSTORE_PATH
+            trap 'rm -f "$SCAM_DEBUG_KEYSTORE_PATH"' EXIT
+            printf '%s' "$SCAM_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$SCAM_DEBUG_KEYSTORE_PATH"
+            unset SCAM_DEBUG_KEYSTORE_BASE64
+          else
+            echo "::warning::Default runner debug signing is enabled. Configure SCAM_DEBUG_* secrets for consistent updates."
+          fi
+          ./gradlew --no-daemon --console=plain :app:assembleDebug
+          mkdir -p "$RUNNER_TEMP/scam-artifact"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/scam-artifact/SCAM100-debug.apk"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCAM100-debug
+          path: ${{ runner.temp }}/scam-artifact/SCAM100-debug.apk
+          if-no-files-found: error
+          retention-days: 14
