@@ -1,11 +1,11 @@
-name: SCAM100 Debug Build
+name: StockCam Universal Debug Build
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'SCAM100.zip'
-      - 'SCAM100/**'
+      - 'SCAM*.zip'
+      - 'SCAM*/**'
       - 'app/**'
       - 'core/**'
       - 'features/**'
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: scam100-debug-${{ github.ref }}
+  group: scam-debug-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,23 +34,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f gradlew && -f settings.gradle.kts ]]; then
-            project="$PWD"
-          elif [[ -f SCAM100/gradlew && -f SCAM100/settings.gradle.kts ]]; then
-            project="$PWD/SCAM100"
-          elif [[ -f SCAM100.zip ]]; then
-            destination="$RUNNER_TEMP/scam100-source"
-            mkdir -p "$destination"
-            unzip -q SCAM100.zip -d "$destination"
-            if [[ -f "$destination/SCAM100/gradlew" ]]; then
-              project="$destination/SCAM100"
-            else
-              project="$destination"
-            fi
-          else
-            echo "::error::SCAM100.zip or extracted source is required"
+          shopt -s nullglob
+          archives=()
+          for f in SCAM*.zip; do
+            [[ "$f" =~ ^SCAM[0-9]+\.zip$ ]] && archives+=("$f")
+          done
+          if (( ${#archives[@]} == 0 )); then
+            echo "::error::No SCAM<number>.zip found in repository root"
             exit 1
           fi
+          archive="$(printf '%s\n' "${archives[@]}" | sort -V | tail -n 1)"
+          version="${archive%.zip}"
+          destination="$RUNNER_TEMP/scam-source"
+          mkdir -p "$destination"
+          unzip -q "$archive" -d "$destination"
+          if [[ -f "$destination/gradlew" ]]; then
+            project="$destination"
+          elif [[ -f "$destination/$version/gradlew" ]]; then
+            project="$destination/$version"
+          else
+            mapfile -t wrappers < <(find "$destination" -type f -name gradlew)
+            if (( ${#wrappers[@]} != 1 )); then
+              echo "::error::Expected exactly one Gradle project in $archive"
+              exit 1
+            fi
+            project="$(dirname "${wrappers[0]}")"
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          echo "Building $archive"
           test -f "$project/settings.gradle.kts"
           test -f "$project/gradle/wrapper/gradle-wrapper.jar"
           chmod +x "$project/gradlew"
@@ -107,12 +118,12 @@ jobs:
           fi
           ./gradlew --no-daemon --console=plain :app:assembleDebug
           mkdir -p "$RUNNER_TEMP/scam-artifact"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/scam-artifact/SCAM100-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/scam-artifact/${{ steps.project.outputs.version }}-debug.apk"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: SCAM100-debug
-          path: ${{ runner.temp }}/scam-artifact/SCAM100-debug.apk
+          name: ${{ steps.project.outputs.version }}-debug
+          path: ${{ runner.temp }}/scam-artifact/${{ steps.project.outputs.version }}-debug.apk
           if-no-files-found: error
           retention-days: 14
